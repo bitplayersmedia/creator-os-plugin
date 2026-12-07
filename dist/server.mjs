@@ -16224,8 +16224,8 @@ function rewriteKeyNames(ctx) {
       bySchema.set(entry.schema, entry);
   }
   const rewrites = /* @__PURE__ */ new Map();
-  for (const record3 of pendingRecords.get(ctx) ?? []) {
-    const seen = ctx.seen.get(record3);
+  for (const record4 of pendingRecords.get(ctx) ?? []) {
+    const seen = ctx.seen.get(record4);
     const names = (seen?.def ?? seen?.schema)?.propertyNames;
     if (!names || names === true || rewrites.has(names))
       continue;
@@ -37884,7 +37884,26 @@ var init_mcp = __esm({
 var plugin_default;
 var init_plugin = __esm({
   "plugin/.claude-plugin/plugin.json"() {
-    plugin_default = { name: "creator-os", version: "0.1.3", description: "Lets your own Claude Code session do the jobs your Creator OS workspace queues for your AI influencer personas.", author: { name: "Bit Players Media LLC", email: "accounts@bitplayersmedia.com" } };
+    plugin_default = { name: "creator-os", version: "0.2.1", description: "Lets your own Claude Code session do the jobs your Creator OS workspace queues for your AI influencer personas.", author: { name: "Bit Players Media LLC", email: "accounts@bitplayersmedia.com" } };
+  }
+});
+
+// src/shared/recipes.ts
+var RECIPE_KINDS, REQUIRED_RECIPES;
+var init_recipes = __esm({
+  "src/shared/recipes.ts"() {
+    "use strict";
+    RECIPE_KINDS = ["images", "video", "voice"];
+    REQUIRED_RECIPES = {
+      portraits: ["images"],
+      sheet: ["images"],
+      stills: ["images"],
+      profiles: ["images"],
+      soul_id: ["images"],
+      locations: ["images"],
+      voices: ["voice"],
+      generate: RECIPE_KINDS
+    };
   }
 });
 
@@ -37920,25 +37939,22 @@ async function saveRecipe(dir, { kind, text: text6 }) {
   return dest;
 }
 async function recipesFor(dir, type) {
-  return Promise.all((REQUIRED[type] ?? []).map(async (kind) => ({
+  return Promise.all((REQUIRED_RECIPES[type] ?? []).map(async (kind) => ({
     kind,
     file: recipeFile(kind),
     text: await readRecipe(dir, kind).catch(() => null)
   })));
 }
-var RECIPE_KINDS, MEDIA, REQUIRED, recipeFile;
-var init_recipes = __esm({
+async function recipeEnums(dir) {
+  const [images, video, voice2] = await Promise.all(RECIPE_KINDS.map(async (kind) => await readRecipe(dir, kind).catch(() => null) === null ? "missing" : "ready"));
+  return { images, video, voice: voice2 };
+}
+var MEDIA, recipeFile;
+var init_recipes2 = __esm({
   "plugin/src/recipes.ts"() {
     "use strict";
-    RECIPE_KINDS = ["images", "video", "voice"];
+    init_recipes();
     MEDIA = { images: "pictures", video: "videos", voice: "voices" };
-    REQUIRED = {
-      portraits: ["images"],
-      soul_id: ["images"],
-      locations: ["images"],
-      voices: ["voice"],
-      generate: RECIPE_KINDS
-    };
     recipeFile = (kind) => join("recipes", kind + ".md");
   }
 });
@@ -38279,19 +38295,26 @@ var init_kit = __esm({
 });
 
 // src/shared/job-io/spend.ts
-var SpendSchema;
+var SPEND_MAX_SERVICES, record3, SpendSchema;
 var init_spend = __esm({
   "src/shared/job-io/spend.ts"() {
     "use strict";
+    init_core3();
     init_object2();
+    SPEND_MAX_SERVICES = 8;
+    record3 = s.record(s.number(0, 1e5), s.string(1, 40, /^[a-z0-9-]+$/));
     SpendSchema = s.optional(
-      s.object({ higgsfield: s.optional(s.number(0, 1e5)), flow: s.optional(s.number(0, 1e5)) })
+      make("spend", (v, p) => {
+        const r = record3.run(v, p);
+        if (!r.ok) return r;
+        return Object.keys(r.value).length > SPEND_MAX_SERVICES ? fail(p, `must name at most ${SPEND_MAX_SERVICES} services`) : ok(r.value);
+      })
     );
   }
 });
 
 // src/shared/job-io/persona.ts
-var text, slug, baseOutfit, look, anchors, ethnicity, outfits, voice, PERSONA_INPUT, PERSONA_RESULT;
+var text, slug, baseOutfit, look, anchors, ethnicity, outfits, voice, bibleLook, PERSONA_INPUT, PERSONA_RESULT;
 var init_persona = __esm({
   "src/shared/job-io/persona.ts"() {
     "use strict";
@@ -38303,6 +38326,7 @@ var init_persona = __esm({
     slug = s.string(1, 40, SLUG_RE);
     baseOutfit = s.object({ name: s.literal("Base"), description: s.string(1, BIBLE_LIMITS.outfitDescription[1]) });
     ({ look, anchors, ethnicity, outfits, voice } = BIBLE_SHAPE);
+    bibleLook = s.object({ look, anchors, ethnicity });
     PERSONA_INPUT = {
       bible: s.object({ prompt: text, current: s.optional(BibleSchema), change: s.optional(text) }),
       // The first outfit (the base one in the character sheet) is all the portraits need: outfits is a list of one.
@@ -38312,9 +38336,30 @@ var init_persona = __esm({
         prompt: s.optional(text),
         count: s.literal(6)
       }),
+      sheet: s.object({
+        bible: s.object({ look, anchors, ethnicity, outfits }),
+        portrait: MediaIdSchema,
+        note: s.optional(text)
+      }),
+      // A redo: `replace` lists the marked stills, `count` is their number. `then: 'train'` queues the Soul ID on completion.
+      stills: s.object({
+        bible: bibleLook,
+        portrait: MediaIdSchema,
+        sheet: MediaIdSchema,
+        count: s.int(1, 30),
+        replace: s.optional(s.array(MediaIdSchema, 0, 30)),
+        then: s.optional(s.literal("train"))
+      }),
+      profiles: s.object({ portrait: MediaIdSchema, sheet: MediaIdSchema, count: s.literal(2) }),
+      // `only` (t1|t2|t3) redoes one test; `soulRef` is the existing kit.soul.ref for that redo.
       soul_id: s.object({
         bible: s.object({ look, anchors, ethnicity, outfits }),
         portrait: MediaIdSchema,
+        sheet: MediaIdSchema,
+        stills: s.array(MediaIdSchema, 0, 30),
+        train: s.bool(),
+        soulRef: s.optional(s.string(1, 200)),
+        only: s.optional(slug),
         note: s.optional(text)
       }),
       locations: s.object({
@@ -38327,12 +38372,13 @@ var init_persona = __esm({
     PERSONA_RESULT = {
       bible: s.object({ bible: BibleSchema }),
       portraits: s.object({ media: s.array(MediaIdSchema, 6, 6), spend: SpendSchema }),
+      sheet: s.object({ sheet: MediaIdSchema, spend: SpendSchema }),
+      stills: s.object({ media: s.array(MediaIdSchema, 1, 30), spend: SpendSchema }),
+      profiles: s.object({ media: s.array(MediaIdSchema, 2, 2), spend: SpendSchema }),
       soul_id: s.object({
         ref: s.string(1, 200),
         type: s.enum(SOUL_TYPE_VALUES),
-        sheet: MediaIdSchema,
-        tests: s.array(MediaIdSchema, 3, 3),
-        profile: MediaIdSchema,
+        tests: s.array(MediaIdSchema, 1, 3),
         spend: SpendSchema
       }),
       locations: s.object({ media: s.array(s.object({ slug, id: MediaIdSchema }), 1, 4), spend: SpendSchema }),
@@ -38405,6 +38451,72 @@ var init_script = __esm({
   }
 });
 
+// src/shared/drive-link.ts
+function refOf(url2) {
+  let kind;
+  let id;
+  if (url2.hostname === "drive.google.com") {
+    const m = DRIVE_PATH.exec(url2.pathname);
+    kind = "file";
+    id = m ? m[1] : url2.pathname === "/open" || url2.pathname === "/uc" ? url2.searchParams.get("id") : null;
+  } else if (url2.hostname === "docs.google.com") {
+    const m = DOCS_PATH.exec(url2.pathname);
+    kind = m?.[1] ?? "document";
+    id = m?.[2];
+  } else {
+    return null;
+  }
+  return id && DRIVE_ID_RE.test(id) ? { kind, id } : null;
+}
+function parseDriveLink(text6) {
+  const raw = text6.trim();
+  let url2;
+  try {
+    url2 = new URL(raw);
+  } catch {
+    return refused;
+  }
+  const authority = /^https:\/\/([^/?#]*)/i.exec(raw)?.[1] ?? "";
+  if (url2.protocol !== "https:" || url2.username || url2.password || url2.port || authority.includes(":") || authority.includes("@")) {
+    return refused;
+  }
+  const ref = refOf(url2);
+  return ref ? { ok: true, ref } : refused;
+}
+var MESSAGE, DRIVE_ID_RE, DRIVE_PATH, DOCS_PATH, refused, DriveLinkSchema;
+var init_drive_link = __esm({
+  "src/shared/drive-link.ts"() {
+    "use strict";
+    init_core3();
+    MESSAGE = "Paste a Google Drive or Docs file link";
+    DRIVE_ID_RE = /^[A-Za-z0-9_-]{10,200}$/;
+    DRIVE_PATH = /^\/file\/d\/([^/]+)(?:\/.*)?$/;
+    DOCS_PATH = /^\/(document|spreadsheets|presentation)\/d\/([^/]+)(?:\/.*)?$/;
+    refused = { ok: false, message: MESSAGE };
+    DriveLinkSchema = make("string", (v, p) => {
+      if (typeof v !== "string") return fail(p, "must be a string");
+      const r = parseDriveLink(v);
+      return r.ok ? ok(r.ref) : fail(p, "must be a Google Drive or Docs file link");
+    });
+  }
+});
+
+// src/shared/job-io/master.ts
+var MASTER_MAX_BYTES, MasterSchema;
+var init_master = __esm({
+  "src/shared/job-io/master.ts"() {
+    "use strict";
+    init_drive_link();
+    init_object2();
+    MASTER_MAX_BYTES = 64 * 1024 ** 3;
+    MasterSchema = s.object({
+      driveFileId: s.string(10, 200, DRIVE_ID_RE),
+      sizeBytes: s.int(1, MASTER_MAX_BYTES),
+      sha256: s.string(64, 64, /^[0-9a-f]{64}$/)
+    });
+  }
+});
+
 // src/shared/job-io/video.ts
 var CAPTION_MATCH_MIN, format, look2, anchors2, ethnicity2, VIDEO_INPUT, VIDEO_RESULT;
 var init_video = __esm({
@@ -38416,6 +38528,7 @@ var init_video = __esm({
     init_enums();
     init_script();
     init_object2();
+    init_master();
     init_spend();
     CAPTION_MATCH_MIN = 0.6;
     format = s.enum(VIDEO_FORMAT_VALUES);
@@ -38443,6 +38556,7 @@ var init_video = __esm({
           soulRef: s.string(1, 200),
           soulType: s.optional(s.enum(SOUL_TYPE_VALUES)),
           profile: s.optional(MediaIdSchema),
+          tests: s.optional(s.array(MediaIdSchema, 0, 3)),
           voiceRef: s.optional(s.string(1, 200)),
           portrait: MediaIdSchema,
           sheet: MediaIdSchema,
@@ -38471,11 +38585,13 @@ var init_video = __esm({
       beats: s.object({ beats: BeatSheetSchema }),
       generate: s.object({
         take: MediaIdSchema,
-        meta: s.object({ durationS: s.number(0, 36e3), model: s.string(1, 100) }),
+        master: s.optional(MasterSchema),
+        meta: s.object({ durationS: s.number(0, 36e3), model: s.string(1, 100), notes: s.optional(s.string(0, 600)) }),
         spend: SpendSchema
       }),
       finish: s.object({
         clip: MediaIdSchema,
+        master: s.optional(MasterSchema),
         preview: MediaIdSchema,
         thumb: MediaIdSchema,
         qc: s.object({
@@ -38499,6 +38615,9 @@ var init_jobs = __esm({
     JOB_TYPES = [
       "bible",
       "portraits",
+      "sheet",
+      "stills",
+      "profiles",
       "soul_id",
       "locations",
       "voices",
@@ -38554,7 +38673,10 @@ var init_result_files = __esm({
       script: [],
       beats: [],
       portraits: [{ path: "media[]", role: "portrait" }],
-      soul_id: [{ path: "sheet", role: "sheet" }, { path: "tests[]", role: "soul_test" }, { path: "profile", role: "profile" }],
+      sheet: [{ path: "sheet", role: "sheet" }],
+      stills: [{ path: "media[]", role: "reference" }],
+      profiles: [{ path: "media[]", role: "profile" }],
+      soul_id: [{ path: "tests[]", role: "soul_test" }],
       locations: [{ path: "media[].id", role: "location", slotFrom: "slug" }],
       voices: [{ path: "media[].id", role: "voice" }],
       generate: [{ path: "take", role: "take" }],
@@ -38787,7 +38909,7 @@ var init_machine = __esm({
     init_core3();
     init_object2();
     init_time();
-    MACHINE_CONTRACT = 2;
+    MACHINE_CONTRACT = 3;
     CONTRACT_HEADER = "x-cos-contract";
     MACHINE_BASE = "/machine/v1";
     PLUGIN_LEASE_S = 900;
@@ -38795,7 +38917,15 @@ var init_machine = __esm({
     PLUGIN_VERSION_PREFIX = "plugin/";
     MAX_FILE_BYTES = 95 * 1024 * 1024;
     lease = s.string(1, 100);
-    SetupSchema = s.object({ images: s.enum(SETUP_TOOL_VALUES), video: s.enum(SETUP_TOOL_VALUES), storage: s.enum(SETUP_STORAGE_VALUES) });
+    SetupSchema = s.object({
+      images: s.enum(SETUP_TOOL_VALUES),
+      video: s.enum(SETUP_TOOL_VALUES),
+      storage: s.enum(SETUP_STORAGE_VALUES),
+      /** Optional (wi196), so an older plugin's report still parses; never gates a job. */
+      recipes: s.optional(s.object({ images: s.enum(SETUP_TOOL_VALUES), video: s.enum(SETUP_TOOL_VALUES), voice: s.enum(SETUP_TOOL_VALUES) })),
+      /** Optional (seven steps), so an older plugin's report still parses: whether the user makes pictures and video with Higgsfield. */
+      higgsfield: s.optional(s.bool())
+    });
     JobClaimBodySchema = s.object({ version: s.string(1, 40) });
     HeartbeatBodySchema = s.object({
       version: s.string(1, 40),
@@ -38955,16 +39085,16 @@ var init_held = __esm({
 import { realpath, stat as stat2 } from "node:fs/promises";
 import { dirname, isAbsolute, join as join4, resolve, sep } from "node:path";
 async function insideOutputs(folder, name) {
-  const refused = new PathRefused(`${name} is not a file inside this job's outputs/ folder. Nothing was uploaded.`);
-  if (name === "" || name.includes("\0") || isAbsolute(name) || name.split(/[\\/]/).includes("..")) throw refused;
+  const refused2 = new PathRefused(`${name} is not a file inside this job's outputs/ folder. Nothing was uploaded.`);
+  if (name === "" || name.includes("\0") || isAbsolute(name) || name.split(/[\\/]/).includes("..")) throw refused2;
   try {
     const outputs = await realpath(join4(folder, "outputs"));
-    if (outputs !== join4(await realpath(folder), "outputs")) throw refused;
+    if (outputs !== join4(await realpath(folder), "outputs")) throw refused2;
     const real = await realpath(join4(outputs, name));
-    if (!real.startsWith(outputs + sep) || !(await stat2(real)).isFile()) throw refused;
+    if (!real.startsWith(outputs + sep) || !(await stat2(real)).isFile()) throw refused2;
     return real;
   } catch (e) {
-    throw e instanceof PathRefused ? e : refused;
+    throw e instanceof PathRefused ? e : refused2;
   }
 }
 var PathRefused;
@@ -39020,6 +39150,7 @@ async function readSetup(dir) {
     out.tools = tools;
   }
   if (raw.storage === "local") out.storage = "local";
+  if (typeof raw.higgsfield === "boolean") out.higgsfield = raw.higgsfield;
   const workspace = workspaceOf(raw.workspace);
   if (workspace !== null) out.workspace = workspace;
   return out;
@@ -39592,7 +39723,7 @@ async function linkedApi(deps) {
   return { heartbeat: (running) => api.heartbeat(running, void 0, PLUGIN_VERSION) };
 }
 function createRunner(deps) {
-  const runner = { progress: null, emptyStreak: 0, dropped: null };
+  const runner = { progress: null, emptyStreak: 0, dropped: null, recipeKey: null };
   runner.keeper = createKeeper({ dataDir: deps.dataDir, now: deps.now, apiOf: deps.apiOf ?? (() => linkedApi(deps)) }, runner);
   return runner;
 }
@@ -39606,6 +39737,82 @@ var init_runner = __esm({
     init_keeper();
     init_deps();
     PLUGIN_VERSION = `${PLUGIN_VERSION_PREFIX}${plugin_default.version}`;
+  }
+});
+
+// plugin/src/tools/report-setup.ts
+async function reportSetup(deps, link, setup) {
+  const api = createApi({ site: link.site, token: link.token, fetch: deps.fetch, setup });
+  try {
+    await api.heartbeat([], void 0, PLUGIN_VERSION);
+    return null;
+  } catch (e) {
+    if (e instanceof NetworkError) return OFFLINE_SETUP;
+    if (e instanceof ApiError && e.status === 401) {
+      await deleteToken(deps.dataDir);
+      await writeSetup(deps.dataDir, { machineId: null, workspace: null });
+      return REVOKED;
+    }
+    if (e instanceof ApiError) return `The site refused the setup: ${e.message}`;
+    throw e;
+  }
+}
+var OFFLINE_SETUP;
+var init_report_setup = __esm({
+  "plugin/src/tools/report-setup.ts"() {
+    "use strict";
+    init_api2();
+    init_runner();
+    init_store();
+    init_deps();
+    OFFLINE_SETUP = "The site could not be reached, so Creator OS still shows setup as missing. Run /creator-os:setup again when you are online.";
+  }
+});
+
+// plugin/src/tools/check-tools.ts
+function toolReady(setup, kind) {
+  const c = setup.tools?.[kind];
+  return c !== void 0 && c.answers && (c.balance === null || c.balance > 0);
+}
+function enumsOf(setup) {
+  return { images: toolReady(setup, "images") ? "ready" : "missing", video: toolReady(setup, "video") ? "ready" : "missing", storage: setup.storage === "local" ? "local" : "missing" };
+}
+function skipReason(setup, job) {
+  const cap = setup.spendCap ?? 0;
+  if (!toolReady(setup, job.kind)) return `Skipped: the ${job.kind} tool is missing or its last check failed. Run /creator-os:setup again.`;
+  if (job.cost === 0) return null;
+  if (cap <= 0) return "Skipped: the spend cap is 0 (no spending). Run /creator-os:setup to allow credits.";
+  if (job.spent + job.cost > cap) return `Skipped: the spend cap is reached (${job.spent} of ${cap} credits used, this job needs ${job.cost}).`;
+  return null;
+}
+async function checkToolsTool(deps, input2) {
+  const link = await linkOf(deps.dataDir);
+  if (link === null) return NOT_LINKED;
+  let setup = link.setup;
+  let report = null;
+  if (input2.tools !== void 0 || input2.spendCap !== void 0) {
+    const tools = { ...setup.tools };
+    for (const t of input2.tools ?? []) tools[t.kind] = { tool: t.tool, answers: t.answers, balance: t.balance ?? null, checkedAt: deps.now() };
+    const cap = input2.spendCap === void 0 ? {} : { spendCap: Number.isFinite(input2.spendCap) && input2.spendCap > 0 ? input2.spendCap : 0 };
+    setup = await writeSetup(deps.dataDir, { tools, ...cap });
+    report = await reportSetup(deps, link, { ...enumsOf(setup), recipes: await recipeEnums(deps.dataDir), ...higgsOf(setup) });
+  }
+  const enums = enumsOf(setup);
+  const missing = ["images", "video"].filter((k) => enums[k] === "missing");
+  const lines = [JSON.stringify(enums), missing.length === 0 ? `Spend cap: ${setup.spendCap ?? 0} credits.` : `missing: ${missing.join(", ")}`];
+  if (input2.job !== void 0) lines.push(skipReason(setup, input2.job) ?? "OK: this job may run.");
+  if (report !== null) lines.push(report);
+  return lines.join("\n");
+}
+var higgsOf;
+var init_check_tools = __esm({
+  "plugin/src/tools/check-tools.ts"() {
+    "use strict";
+    init_recipes2();
+    init_store();
+    init_deps();
+    init_report_setup();
+    higgsOf = (setup) => setup.higgsfield === void 0 ? {} : { higgsfield: setup.higgsfield };
   }
 });
 
@@ -39642,7 +39849,7 @@ var init_resume = __esm({
   "plugin/src/tools/resume.ts"() {
     "use strict";
     init_jobs();
-    init_recipes();
+    init_recipes2();
     init_fail();
     init_job_errors();
     WORK_LINE = "Work only in that folder. Write progress.json as you go and result.json when done, then call complete.";
@@ -39650,6 +39857,22 @@ var init_resume = __esm({
 ${WORK_LINE}
 
 ${jobMd}`;
+  }
+});
+
+// plugin/src/tools/wait-command.ts
+function waitCommand(deps, streak, filters) {
+  const script = deps.waitScript === void 0 ? '"${CLAUDE_PLUGIN_ROOT}/dist/wait.mjs"' : quote(deps.waitScript);
+  const parts2 = ["node", script, "--data", quote(deps.dataDir), "--streak", String(streak)];
+  if (filters.type !== void 0) parts2.push("--type", quote(filters.type));
+  if (filters.personaId !== void 0) parts2.push("--persona", quote(filters.personaId));
+  return parts2.join(" ");
+}
+var quote;
+var init_wait_command = __esm({
+  "plugin/src/tools/wait-command.ts"() {
+    "use strict";
+    quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
   }
 });
 
@@ -39724,9 +39947,18 @@ async function claimNext(deps, runner, link, filters) {
     const answer = await start(deps, runner, link, api, job, recipes);
     if (answer !== null) return answer;
   }
-  return waiting.size === 0 ? empty(runner, filters.watch) : [...waiting].map(([kind, count]) => recipeWaitMessage(kind, count)).join("\n");
+  if (waiting.size === 0) return empty(deps, runner, filters);
+  const lines = [...waiting].map(([kind, count]) => recipeWaitMessage(kind, count));
+  const report = await reportMissing(deps, runner, link, [...waiting.keys()]);
+  return (report === null ? lines : [...lines, report]).join("\n");
 }
-var PAID_SPEND, WAITS, DAILY_LIMIT, empty;
+async function reportMissing(deps, runner, link, kinds) {
+  const key = RECIPE_KINDS.filter((k) => kinds.includes(k)).join(",");
+  if (runner.recipeKey === key) return null;
+  runner.recipeKey = key;
+  return reportSetup(deps, link, { ...enumsOf(link.setup), recipes: await recipeEnums(deps.dataDir), ...higgsOf(link.setup) });
+}
+var PAID_SPEND, DAILY_LIMIT, empty;
 var init_claim_next = __esm({
   "plugin/src/tools/claim-next.ts"() {
     "use strict";
@@ -39735,19 +39967,25 @@ var init_claim_next = __esm({
     init_job_folder();
     init_jobs();
     init_held();
-    init_recipes();
+    init_recipes2();
     init_runner();
     init_store();
+    init_check_tools();
     init_job_errors();
+    init_report_setup();
     init_resume();
+    init_wait_command();
     PAID_SPEND = "- Spend: you are in the user's own open Claude session. Before you call a paid service, tell the user what it will use and wait for their yes.";
-    WAITS = [60, 120, 300, 600];
     DAILY_LIMIT = "The studio's daily job limit is reached. Try again tomorrow.";
-    empty = (runner, watch) => {
-      if (watch !== true) return "No jobs are waiting. Run /creator-os:work again when there are.";
-      const s2 = WAITS[Math.min(runner.emptyStreak, WAITS.length - 1)];
+    empty = (deps, runner, filters) => {
+      if (filters.watch !== true) return "No jobs are waiting. Run /creator-os:work again when there are.";
+      const command = waitCommand(deps, runner.emptyStreak, filters);
       runner.emptyStreak += 1;
-      return `No jobs are waiting. Look again in ${s2} seconds: run \`sleep ${s2}\`, then call next_job with watch again. Press Esc to stop.`;
+      return [
+        "No jobs are waiting. Wait without using tokens: run this as a background shell command and end your turn.",
+        command,
+        'When it ends: "A job is waiting." means call next_job with watch: true again; any other line, tell the user and stop. Never set up a loop, a repeated call or a scheduled check to wait.'
+      ].join("\n");
     };
   }
 });
@@ -39869,7 +40107,7 @@ function registerJobTools(server2, deps, runner) {
     inputSchema: {
       type: external_exports.enum(JOB_TYPES).optional().describe("Only take jobs of this type."),
       personaId: external_exports.string().optional().describe("Only take jobs for this persona."),
-      watch: external_exports.boolean().optional().describe("When nothing is waiting, say how long to sleep before asking again.")
+      watch: external_exports.boolean().optional().describe("When nothing is waiting, answer with a shell command that waits in the background and ends when a job is waiting.")
     }
   }, async (input2) => text4(await nextJobTool(deps, runner, input2)));
   server2.registerTool("progress", {
@@ -39925,79 +40163,6 @@ var init_register_jobs = __esm({
   }
 });
 
-// plugin/src/tools/report-setup.ts
-async function reportSetup(deps, link, setup) {
-  const api = createApi({ site: link.site, token: link.token, fetch: deps.fetch, setup });
-  try {
-    await api.heartbeat([], void 0, PLUGIN_VERSION);
-    return null;
-  } catch (e) {
-    if (e instanceof NetworkError) return OFFLINE_SETUP;
-    if (e instanceof ApiError && e.status === 401) {
-      await deleteToken(deps.dataDir);
-      await writeSetup(deps.dataDir, { machineId: null, workspace: null });
-      return REVOKED;
-    }
-    if (e instanceof ApiError) return `The site refused the setup: ${e.message}`;
-    throw e;
-  }
-}
-var OFFLINE_SETUP;
-var init_report_setup = __esm({
-  "plugin/src/tools/report-setup.ts"() {
-    "use strict";
-    init_api2();
-    init_runner();
-    init_store();
-    init_deps();
-    OFFLINE_SETUP = "The site could not be reached, so Creator OS still shows setup as missing. Run /creator-os:setup again when you are online.";
-  }
-});
-
-// plugin/src/tools/check-tools.ts
-function toolReady(setup, kind) {
-  const c = setup.tools?.[kind];
-  return c !== void 0 && c.answers && (c.balance === null || c.balance > 0);
-}
-function enumsOf(setup) {
-  return { images: toolReady(setup, "images") ? "ready" : "missing", video: toolReady(setup, "video") ? "ready" : "missing", storage: setup.storage === "local" ? "local" : "missing" };
-}
-function skipReason(setup, job) {
-  const cap = setup.spendCap ?? 0;
-  if (!toolReady(setup, job.kind)) return `Skipped: the ${job.kind} tool is missing or its last check failed. Run /creator-os:setup again.`;
-  if (job.cost === 0) return null;
-  if (cap <= 0) return "Skipped: the spend cap is 0 (no spending). Run /creator-os:setup to allow credits.";
-  if (job.spent + job.cost > cap) return `Skipped: the spend cap is reached (${job.spent} of ${cap} credits used, this job needs ${job.cost}).`;
-  return null;
-}
-async function checkToolsTool(deps, input2) {
-  const link = await linkOf(deps.dataDir);
-  if (link === null) return NOT_LINKED;
-  let setup = link.setup;
-  let report = null;
-  if (input2.tools !== void 0 || input2.spendCap !== void 0) {
-    const tools = { ...setup.tools };
-    for (const t of input2.tools ?? []) tools[t.kind] = { tool: t.tool, answers: t.answers, balance: t.balance ?? null, checkedAt: deps.now() };
-    const cap = input2.spendCap === void 0 ? {} : { spendCap: Number.isFinite(input2.spendCap) && input2.spendCap > 0 ? input2.spendCap : 0 };
-    setup = await writeSetup(deps.dataDir, { tools, ...cap });
-    report = await reportSetup(deps, link, enumsOf(setup));
-  }
-  const enums = enumsOf(setup);
-  const missing = ["images", "video"].filter((k) => enums[k] === "missing");
-  const lines = [JSON.stringify(enums), missing.length === 0 ? `Spend cap: ${setup.spendCap ?? 0} credits.` : `missing: ${missing.join(", ")}`];
-  if (input2.job !== void 0) lines.push(skipReason(setup, input2.job) ?? "OK: this job may run.");
-  if (report !== null) lines.push(report);
-  return lines.join("\n");
-}
-var init_check_tools = __esm({
-  "plugin/src/tools/check-tools.ts"() {
-    "use strict";
-    init_store();
-    init_deps();
-    init_report_setup();
-  }
-});
-
 // plugin/src/tools/disconnect.ts
 async function disconnectTool(deps) {
   const link = await linkOf(deps.dataDir);
@@ -40032,7 +40197,7 @@ async function pairTool(deps, input2) {
   const oldToken = saved.site && safeSite(saved.site) === site ? await readToken(deps.dataDir) ?? void 0 : void 0;
   const name = `Claude on ${deps.hostname}`.slice(0, NAME_MAX);
   try {
-    const got = await pair(site, input2.code.trim(), name, deps.fetch, oldToken, enumsOf(saved));
+    const got = await pair(site, input2.code.trim(), name, deps.fetch, oldToken, { ...enumsOf(saved), recipes: await recipeEnums(deps.dataDir), ...higgsOf(saved) });
     await writeToken(deps.dataDir, got.token);
     await writeSetup(deps.dataDir, { site, machineId: got.machineId, workspace: got.workspace });
     return `Linked to ${got.workspace.name}.`;
@@ -40047,10 +40212,30 @@ var init_pair = __esm({
   "plugin/src/tools/pair.ts"() {
     "use strict";
     init_api2();
+    init_recipes2();
     init_site();
     init_store();
     init_check_tools();
     NAME_MAX = 60;
+  }
+});
+
+// plugin/src/tools/save-recipe.ts
+async function saveRecipeTool(deps, input2) {
+  const path = await saveRecipe(deps.dataDir, input2);
+  const link = await linkOf(deps.dataDir);
+  if (link === null) return path;
+  const report = await reportSetup(deps, link, { ...enumsOf(link.setup), recipes: await recipeEnums(deps.dataDir), ...higgsOf(link.setup) });
+  return report === null ? path : `${path}
+${report}`;
+}
+var init_save_recipe = __esm({
+  "plugin/src/tools/save-recipe.ts"() {
+    "use strict";
+    init_recipes2();
+    init_check_tools();
+    init_deps();
+    init_report_setup();
   }
 });
 
@@ -40061,9 +40246,9 @@ async function saveSetupTool(deps, input2) {
   const link = await linkOf(deps.dataDir);
   if (link === null) return NOT_LINKED;
   const jobsDir = input2.jobsDir ? expand(input2.jobsDir) : link.setup.jobsDir ?? defaultJobsDir();
-  const saved = await writeSetup(deps.dataDir, { storage: "local", jobsDir, setupAt: deps.now() });
+  const saved = await writeSetup(deps.dataDir, { storage: "local", jobsDir, setupAt: deps.now(), ...input2.higgsfield === void 0 ? {} : { higgsfield: input2.higgsfield } });
   const lines = [JSON.stringify(enumsOf(saved)), "Full-quality files stay on this computer. Google Drive comes later."];
-  const answer = await reportSetup(deps, link, enumsOf(saved));
+  const answer = await reportSetup(deps, link, { ...enumsOf(saved), recipes: await recipeEnums(deps.dataDir), ...higgsOf(saved) });
   return (answer === null ? lines : [...lines, answer]).join("\n");
 }
 var expand;
@@ -40071,6 +40256,7 @@ var init_save_setup = __esm({
   "plugin/src/tools/save-setup.ts"() {
     "use strict";
     init_config();
+    init_recipes2();
     init_store();
     init_check_tools();
     init_deps();
@@ -40110,7 +40296,7 @@ var init_status = __esm({
     "use strict";
     init_api2();
     init_config();
-    init_recipes();
+    init_recipes2();
     init_store();
     init_deps();
     plural2 = (n) => n === 1 ? "1 job waiting" : `${n} jobs waiting`;
@@ -40135,7 +40321,10 @@ function createServer(deps) {
   server2.registerTool("save_setup", {
     title: "Save the local setup",
     description: "Record that full-quality files stay on this computer, and where. Run it after pair.",
-    inputSchema: { jobsDir: external_exports.string().optional().describe("The folder for job files. Defaults to ~/creator-os-jobs.") }
+    inputSchema: {
+      jobsDir: external_exports.string().optional().describe("The folder for job files. Defaults to ~/creator-os-jobs."),
+      higgsfield: external_exports.boolean().optional().describe('The answer to "Do you make pictures and video with Higgsfield?". Omit it to keep the saved answer.')
+    }
   }, async (input2) => text5(await saveSetupTool(deps, input2)));
   server2.registerTool("check_tools", {
     title: "Record the tool check and the spend cap",
@@ -40155,7 +40344,7 @@ function createServer(deps) {
     title: "Save a tested media recipe",
     description: "Save the working steps after a successful setup generation. The private recipe survives plugin updates. Leave out passwords, tokens and other secrets.",
     inputSchema: { kind: external_exports.enum(RECIPE_KINDS), text: external_exports.string().max(24e3) }
-  }, async (input2) => text5(await saveRecipe(deps.dataDir, input2)));
+  }, async (input2) => text5(await saveRecipeTool(deps, input2)));
   server2.registerTool("status", {
     title: "Show the link",
     description: "Say whether this computer is linked to a studio when work last ran, the jobs folder and the saved recipe paths. Calls the site only with waiting set to true.",
@@ -40176,12 +40365,13 @@ var init_mcp2 = __esm({
     init_mcp();
     init_zod();
     init_plugin();
-    init_recipes();
+    init_recipes2();
     init_register_jobs();
     init_runner();
     init_check_tools();
     init_disconnect();
     init_pair();
+    init_save_recipe();
     init_save_setup();
     init_status();
     text5 = (value) => ({ content: [{ type: "text", text: value }] });
@@ -40225,6 +40415,7 @@ var server = createServer2({
   hostname: hostname3(),
   now: () => (/* @__PURE__ */ new Date()).toISOString(),
   briefsDir: join13(import.meta.dirname, "briefs"),
+  waitScript: join13(import.meta.dirname, "wait.mjs"),
   ...existsSync(skillsDir) ? { skillsDir } : {}
 });
 var transport = new StdioServerTransport2();

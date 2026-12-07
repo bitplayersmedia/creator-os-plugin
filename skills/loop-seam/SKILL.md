@@ -33,6 +33,10 @@ A failed check exits with code 2 and renders nothing. `--force` renders anyway a
 
 A finish job has no video tool budget, so it cannot regenerate the take. When the check fails on a 10 to 15 s take (exit code 2, or any PROBLEM line), do not regenerate and do not use `--force`: skip the dissolve, carry the plain take on to the next phase, and write the result with `qc.loop` false. A clip that gets a seam gets `qc.loop` true; `qc.seamSsim` is the seam SSIM the script printed (optional). A failed seam never fails the job by itself.
 
+## In a generate job: one more try at the end pose
+
+A generate job runs `python3 "${CLAUDE_SKILL_DIR}/loop_seam.py" take.mp4 seam-check.mp4 --whisper --check-only` before `complete`. It renders nothing. Seam SSIM under 0.80 (or "no room for a seam", exit code 2): regenerate the last shot once, prompted to end on the opening pose (the take's first frame as the end frame where the tool takes one; mouth closed, room tone only), within the Spend line, trim it, re-join the take with the metadata flags above and check again. Still under: ship the take and say so in `meta.notes`; the finish job will set `qc.loop` false. The finish-job rule above is unchanged.
+
 ## Steps
 
 1. Clip with a voice (talking, narrated after the voice track is on):

@@ -54,11 +54,27 @@ The run prints a report. Its `caption match: 0.93` line is the share of the scri
 - **`whisper`** (the openai-whisper CLI) on PATH for spoken mode: `pip install openai-whisper`, or your package manager. The first run downloads the model (about 460 MB).
 - A missing tool is an error with `retry: false` that names the tool and how to get it (the brief's error shape).
 
+## Fonts
+
+The caption presets use these fonts:
+
+| Font | Where to get it |
+|---|---|
+| Montserrat ExtraBold | Google Fonts family "Montserrat": https://fonts.google.com/specimen/Montserrat |
+| Inter SemiBold | Google Fonts family "Inter": https://fonts.google.com/specimen/Inter |
+| Arial Black, Impact | System fonts (Arial Black is the default without a style, Impact its fallback) |
+
+Check them with `python3 "${CLAUDE_SKILL_DIR}/burn_captions.py" --check-fonts [--style style.json]`. It needs no video or script and prints one line per font, `ok` or `MISSING` with where to get it. Exit code 0: every preset font and the style's font is installed. Exit code 3: one of those is missing (Arial Black and Impact are listed but never fail the check). A font file named `Montserrat-ExtraBold.ttf` counts as `Montserrat ExtraBold`.
+
+A render with a `--style` whose `font` is not installed stops with exit code 3 and one line on stderr naming the font. It never falls back silently. `--allow-fallback` switches that off and uses the style's `fallback_font` (Impact) with a WARNING, for a person trying captions by hand.
+
+**In a finish job a missing font is an error, never a fallback.** Write the brief's error shape with `retry: false`, `what` naming the font, and `todo` "Install <font> (run /creator-os:setup video, which offers it), then retry the video." Never pass `--allow-fallback` in a finish job.
+
 ## Style rules
 
 | Rule | Default |
 |---|---|
-| Font | Arial Black (falls back to Impact) |
+| Font | The style's `font`, which must be installed (see Fonts). Only a run with no `--style` uses Arial Black, falling back to Impact with a WARNING |
 | Size / outline / shadow | 78 / 7 px black / 2 px (at 1080x1920) |
 | Highlight | `#F2C230` warm yellow, or `highlight` from the style |
 | Caption position | centre line y = 1350, inside x 120 to 900: above the platform caption bar and clear of the right-hand buttons |

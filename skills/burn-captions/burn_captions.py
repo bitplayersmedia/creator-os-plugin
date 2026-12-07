@@ -21,7 +21,18 @@ from pathlib import Path
 
 PLAY_W, PLAY_H = 1080, 1920
 FONT_DIRS = ["/System/Library/Fonts/Supplemental", "/System/Library/Fonts", "/Library/Fonts",
-             str(Path.home() / "Library/Fonts"), "/usr/share/fonts", str(Path.home() / ".fonts")]
+             str(Path.home() / "Library/Fonts"), "/usr/share/fonts", "/usr/local/share/fonts",
+             str(Path.home() / ".local/share/fonts"), str(Path.home() / ".fonts")]
+
+# The fonts the caption presets use (src/jobs/effects/finish.ts) and the default style's. `family` is the
+# Google Fonts family to install; a system font has none. Only fonts with a family decide --check-fonts' exit code.
+CAPTION_FONTS = {
+    "Montserrat ExtraBold": {"family": "Montserrat", "url": "https://fonts.google.com/specimen/Montserrat"},
+    "Inter SemiBold": {"family": "Inter", "url": "https://fonts.google.com/specimen/Inter"},
+    "Arial Black": {"family": None, "url": None},
+    "Impact": {"family": None, "url": None},
+}
+EXIT_FONT_MISSING = 3
 
 DEFAULT_STYLE = {
     "font": "Arial Black",
@@ -350,23 +361,93 @@ def wrap_two(text, one_line_max=18):
     return [" ".join(words[:best]), " ".join(words[best:])]
 
 
-def find_font(name):
+def _fnorm(name):
+    return re.sub(r"[\s_-]+", "", str(name)).casefold()
+
+
+def font_dirs():
+    """CAPTION_FONT_DIRS (paths joined with os.pathsep) replaces FONT_DIRS and turns the fc-list lookup off."""
+    env = os.environ.get("CAPTION_FONT_DIRS")
+    return ([d for d in env.split(os.pathsep) if d] if env is not None else FONT_DIRS), env is None
+
+
+def _fc_names():
+    """Every name `fc-list` knows: each fullname and each 'family style' pair (a field can hold a comma list)."""
+    if not shutil.which("fc-list"):
+        return set()
+    try:
+        r = subprocess.run(["fc-list", "--format", "%{family}|%{style}|%{fullname}\n"],
+                           capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    names = set()
+    for line in r.stdout.splitlines():
+        parts = (line.split("|") + ["", "", ""])[:3]
+        fams, styles, fulls = ([x.strip() for x in p.split(",") if x.strip()] for p in parts)
+        names.update(_fnorm(f) for f in fulls)
+        names.update(_fnorm(f + " " + st) for f in fams for st in styles)
+    return names
+
+
+def find_font(name, dirs=None, use_fc=True):
+    """True when a font called `name` is installed. Names compare without spaces, - and _, ignoring case, so
+    Montserrat-ExtraBold.ttf is 'Montserrat ExtraBold'. Looks through each font dir and its subfolders, then
+    (use_fc) asks fc-list. CAPTION_FONT_DIRS replaces the dirs and turns fc-list off."""
     if not name:
         return False
-    target = name.lower().replace(" ", "")
-    for d in FONT_DIRS:
-        if os.path.isdir(d):
-            for f in os.listdir(d):
-                if Path(f).stem.lower().replace(" ", "") == target:
-                    return True
-    return False
+    env_dirs, env_fc = font_dirs()
+    if dirs is None:
+        dirs = env_dirs
+    use_fc = use_fc and env_fc
+    target = _fnorm(name)
+    for d in dirs:
+        for _root, _subs, files in os.walk(d):
+            if any(_fnorm(Path(f).stem) == target for f in files):
+                return True
+    return bool(use_fc and target in _fc_names())
 
 
-def resolve_font(style):
-    for name in (style.get("font"), style.get("fallback_font")):
+def font_hint(name):
+    info = CAPTION_FONTS.get(name)
+    if info and info["family"]:
+        return f'Google Fonts family "{info["family"]}": {info["url"]}'
+    return "a system font" if info else "install it by name"
+
+
+def check_fonts(style_font=None, out=print):
+    """Print one line per caption font (and the style's). Returns 0, or 3 when a preset's or the style's font is missing."""
+    names = list(CAPTION_FONTS)
+    if style_font and style_font not in names:
+        names.append(style_font)
+    code = 0
+    for name in names:
         if find_font(name):
-            return name
-    return style.get("font") or "Arial Black"
+            out(f"{'ok':<9}{name}")
+            continue
+        out(f"{'MISSING':<9}{name}  ({font_hint(name)})")
+        if name == style_font or (CAPTION_FONTS.get(name) or {}).get("family"):
+            code = EXIT_FONT_MISSING
+    return code
+
+
+def resolve_font(style, allow_fallback=False, say=print):
+    """The font to render with. A style that names a `font` that is not installed stops the run (exit 3) unless
+    allow_fallback; with no style font the default Arial Black falls back to Impact with a WARNING."""
+    font, fallback = style.get("font"), style.get("fallback_font")
+    if find_font(font):
+        return font
+    if style.get("font_given") and not allow_fallback:
+        info = CAPTION_FONTS.get(font)
+        where = (f'Get it from Google Fonts (family "{info["family"]}": {info["url"]}), or run'
+                 if info and info["family"] else "Install it, or run")
+        print(f'burn-captions: font "{font}" is not installed. {where} /creator-os:setup video, which offers '
+              f'to install it. --allow-fallback uses {fallback or "Impact"} instead.', file=sys.stderr)
+        sys.exit(EXIT_FONT_MISSING)
+    if fallback and find_font(fallback):
+        say(f'WARNING: font "{font}" is not installed; using "{fallback}" instead.')
+        return fallback
+    say(f'WARNING: font "{font}" is not installed and neither is "{fallback}"; the renderer picks any font.')
+    return font or "Arial Black"
 
 
 def ass_header(style, font):
@@ -642,27 +723,29 @@ def style_overrides(data):
 
 
 def load_style(path):
-    style = dict(DEFAULT_STYLE)
+    style, overrides = dict(DEFAULT_STYLE), {}
     if path:
         data = json.loads(Path(path).read_text())
         if not isinstance(data, dict):
             raise ValueError("a style .json must hold one object")
-        style.update(style_overrides(data))
+        overrides = style_overrides(data)
+        style.update(overrides)
     for key in ("highlight", "primary", "outline_color", "hook_primary"):
         style[key] = to_rrggbb(style[key])
     for key in ("size", "position_y", "max_words"):
         style[key] = int(round(float(style[key])))
     style["hook_seconds"] = float(style["hook_seconds"])
     style["uppercase"] = bool(style["uppercase"])
+    style["font_given"] = bool(path) and bool(overrides.get("font"))
     return style
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Burn TikTok/Reels-style captions into a 9:16 video.")
-    ap.add_argument("--video", required=True)
-    ap.add_argument("--script", required=True,
+    ap.add_argument("--video")
+    ap.add_argument("--script",
                     help="the job's script object (.json with `hook` and `lines`), or a script card (.md) / plain text")
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out")
     ap.add_argument("--style", help="a CaptionStyle .json (the job's captionStyle), or a kit with a `captions` key")
     ap.add_argument("--hook", help="hook title text (default: the script's hook)")
     ap.add_argument("--no-hook", action="store_true", help="no hook title even if the card has one")
@@ -670,7 +753,20 @@ def main(argv=None):
     ap.add_argument("--beats-y", type=int, help="beats card centre y (960 middle, 640 top third)")
     ap.add_argument("--model", default="small.en", help="whisper model (default small.en)")
     ap.add_argument("--keep-work", action="store_true", help="keep the temp work folder and print where it is")
+    ap.add_argument("--check-fonts", action="store_true",
+                    help="list the caption fonts (and the --style font) as ok / MISSING; exit 3 when one is missing")
+    ap.add_argument("--allow-fallback", action="store_true",
+                    help="when the style's font is not installed, use its fallback font (Impact) with a WARNING")
     args = ap.parse_args(argv)
+
+    if args.check_fonts:
+        try:
+            style = load_style(args.style)
+        except (ValueError, OSError) as e:
+            die(f"cannot read --style: {e}")
+        sys.exit(check_fonts(style["font"] if style["font_given"] else None))
+    if not (args.video and args.script and args.out):
+        ap.error("--video, --script and --out are required (or use --check-fonts)")
 
     video, out = Path(args.video).resolve(), Path(args.out).resolve()
     if not video.exists():
@@ -680,7 +776,7 @@ def main(argv=None):
         style = load_style(args.style)
     except (ValueError, OSError) as e:
         die(f"cannot read --script / --style: {e}")
-    font = resolve_font(style)
+    font = resolve_font(style, args.allow_fallback)
     ffmpeg = ffmpeg_full()
     info = probe(ffprobe_for(ffmpeg), video)
     if abs(info["width"] / info["height"] - 9 / 16) > 0.02:

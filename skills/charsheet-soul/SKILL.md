@@ -8,7 +8,7 @@ user-invocable: false
 
 ## The job frame
 
-This skill serves two jobs: `portraits` (six portrait candidates) and `soul_id` (the character sheet, the training stills, the Soul ID, three tests and the profile picture). The brief gives the output shape; this skill gives the method.
+This skill serves five jobs: `sheet` (the character sheet), `stills` (the training stills), `profiles` (two profile pictures), `soul_id` (Soul ID training when asked, and the three-picture screen test) and `locations` (it gives them their likeness wording). The `portraits` job does not use it: its brief is the whole method (six different head-and-shoulders faces). Each brief gives its own output shape; this skill gives the method. The jobs are separate: a job never makes the output of another.
 
 - Write the prompts yourself, in English. In the Claude Code plugin, read and follow the images recipe named in `JOB.md`. Use Higgsfield only if the recipe names it. In the standalone machine client, use the configured Higgsfield image tools.
 - Spend only within the Spend line under "This job" in `JOB.md`, and count the credits you use. When the next generation would go over the line, stop and ship what passes, or write the brief's error.
@@ -56,7 +56,7 @@ Editorial and beauty characters: `Editorial fashion photography, shot on Hasselb
 ### Poses
 Lookbook vibe, not a passport: full body with weight on one leg, a hand in a pocket or on a bag strap; frontal: `calm soft editorial gaze, relaxed alive eyes, the faintest hint of warmth at the corners of her lips`. A hard "passport-photo, NO smile" gives a dead, creepy stare: use it only when the input asks for an ID-photo look. Body symmetry: if the pose is symmetrical, spell out `BOTH arms hanging identically, shoulders perfectly LEVEL` and in the anatomy `PERFECTLY SYMMETRICAL PHYSIQUE — both shoulders same height and width`; different hand positions in the description mean tilted shoulders in the generation.
 
-For the `portraits` job (six different poses and expressions of one face): keep the face prompt, the anchors and the outfit identical and vary only the pose, the head angle and the expression, one per portrait.
+The `portraits` job does NOT use the sheet or the poses above: it makes six different candidate faces (see its brief). Vary the face within the bible, keep the anchors and the base outfit, head and shoulders, and never use one candidate as the reference for the others. "One consistent face" applies to the face-building jobs only (`sheet`, `stills`, `profiles`, `soul_id`).
 
 ## Mandatory rules
 
@@ -101,16 +101,14 @@ Photorealistic result, no plastic skin, no smoothing, preserve the original ligh
 ```
 Glasses, head tilt and raised hands: lock them explicitly so the editor does not "remove" them. Element replacement: `Replace ... in every panel where visible. Match fabric texture, stitching and lighting exactly. No other changes.`
 
-## Soul ID (the soul_id job)
+## The face-building jobs
 
-A Soul ID is a model trained on one face, reused by every later picture and video. The job's order is: the sheet from the chosen portrait, the training stills, training, three tests, the profile picture.
+A Soul ID is a model trained on one face, reused by every later picture and video. Four jobs build the face, one at a time:
 
-1. **The sheet.** Build the 3-panel sheet from `input.portrait` with the method above, the anchors from `input.bible.anchors` verbatim. Save it as the sheet.
-2. **The training stills.** If the route supports training, make a set of different pictures of the same face for the training: about 10 to 20 sharp, well-lit pictures of the face and head and shoulders, varied angles (frontal, three-quarter, profile), expressions and light, a few full-body, no sunglasses, no hats over the face, no other people, no text. Make them from the sheet and the portrait with the configured image route and keep the face identical across all of them (anchors verbatim, each one looked at). Throw out any that drift.
-3. **Training.** Use the configured route if it can train a Soul ID from the pictures and persona name. Report `etaS` while training and use the reference it returns as `result.ref`. Map a standard Soul 2 model to `soul_2` or Soul Cinema to `soul_cinematic`. Use a trained type only for a genuine trained reference.
-4. **Reference face.** When the route lacks training support, skip training and its stills. Set `result.type` and `result.ref` both to `reference`. Use the chosen portrait and character sheet as image references for all three tests and the profile picture, with the anchors verbatim.
-5. **Tests.** Three test pictures with the trained model or reference images, each a different scene and outfit. Compare each against the sheet: the same person, anchors visible. Regenerate any that fails; never ship a test that fails the likeness check.
-6. **The profile picture.** Square, face filling the frame, the persona's trademark expression, a clean background, no text.
+1. **`sheet`.** Build the 3-panel sheet from `input.portrait` with the method above, the anchors from `input.bible.anchors` verbatim, the base outfit. `input.note` is the owner's remark on the last sheet. One file.
+2. **`stills`** (only for a user of Higgsfield, who may train). `input.count` different pictures for training, made as edits of the sheet and the portrait (about 20 on a first run): sharp, well lit, head and shoulders and a few full body, varied angles (frontal, three-quarter, profile), expressions and light, no sunglasses, no hats over the face, no other people, no text. Keep the face identical across them (anchors verbatim, each one looked at) and throw out any that drift. A redo (`input.replace`) makes only as many as were marked, new ones, not copies.
+3. **`profiles`.** Two square pictures, face filling the frame, the persona's trademark expression, a clean background, no text; they differ in framing or expression.
+4. **`soul_id`.** Training happens only when `input.train` is true: use the configured route to train a Soul ID from `input.stills` and the persona name, report `etaS`, and use the reference it returns as `result.ref`; map a standard Soul 2 model to `soul_2` and Soul Cinema to `soul_cinematic`. A trained type is only for a genuine trained reference. When `input.train` is false, do not train and do not make stills: `result.type` and `result.ref` are both `reference`. Either way make the **screen test**: three pictures, each a different scene and outfit, with the trained model or, without one, with the portrait and the sheet as image references. Compare each against the sheet: the same person, anchors visible. Regenerate any that fails; never ship a test that fails the likeness check. With `input.only` (`t1`..`t3`), make just that one test, applying `input.note`; use `input.soulRef` when it is given (the Soul ID already exists), else the portrait and sheet. Never train on a redo.
 
 A training failure for bad pictures ("not enough variety", "face not found") is a `retry: true` error that says which stills were the problem. A plan or credit problem is `retry: false` and says what to change in the service account.
 

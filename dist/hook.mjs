@@ -298,8 +298,14 @@ var KitSchema = s.object({
 });
 
 // src/shared/job-io/spend.ts
+var SPEND_MAX_SERVICES = 8;
+var record2 = s.record(s.number(0, 1e5), s.string(1, 40, /^[a-z0-9-]+$/));
 var SpendSchema = s.optional(
-  s.object({ higgsfield: s.optional(s.number(0, 1e5)), flow: s.optional(s.number(0, 1e5)) })
+  make("spend", (v, p) => {
+    const r = record2.run(v, p);
+    if (!r.ok) return r;
+    return Object.keys(r.value).length > SPEND_MAX_SERVICES ? fail(p, `must name at most ${SPEND_MAX_SERVICES} services`) : ok(r.value);
+  })
 );
 
 // src/shared/job-io/persona.ts
@@ -307,6 +313,7 @@ var text = s.string(0, 2e3);
 var slug = s.string(1, 40, SLUG_RE);
 var baseOutfit = s.object({ name: s.literal("Base"), description: s.string(1, BIBLE_LIMITS.outfitDescription[1]) });
 var { look, anchors, ethnicity, outfits, voice } = BIBLE_SHAPE;
+var bibleLook = s.object({ look, anchors, ethnicity });
 var PERSONA_INPUT = {
   bible: s.object({ prompt: text, current: s.optional(BibleSchema), change: s.optional(text) }),
   // The first outfit (the base one in the character sheet) is all the portraits need: outfits is a list of one.
@@ -316,9 +323,30 @@ var PERSONA_INPUT = {
     prompt: s.optional(text),
     count: s.literal(6)
   }),
+  sheet: s.object({
+    bible: s.object({ look, anchors, ethnicity, outfits }),
+    portrait: MediaIdSchema,
+    note: s.optional(text)
+  }),
+  // A redo: `replace` lists the marked stills, `count` is their number. `then: 'train'` queues the Soul ID on completion.
+  stills: s.object({
+    bible: bibleLook,
+    portrait: MediaIdSchema,
+    sheet: MediaIdSchema,
+    count: s.int(1, 30),
+    replace: s.optional(s.array(MediaIdSchema, 0, 30)),
+    then: s.optional(s.literal("train"))
+  }),
+  profiles: s.object({ portrait: MediaIdSchema, sheet: MediaIdSchema, count: s.literal(2) }),
+  // `only` (t1|t2|t3) redoes one test; `soulRef` is the existing kit.soul.ref for that redo.
   soul_id: s.object({
     bible: s.object({ look, anchors, ethnicity, outfits }),
     portrait: MediaIdSchema,
+    sheet: MediaIdSchema,
+    stills: s.array(MediaIdSchema, 0, 30),
+    train: s.bool(),
+    soulRef: s.optional(s.string(1, 200)),
+    only: s.optional(slug),
     note: s.optional(text)
   }),
   locations: s.object({
@@ -331,12 +359,13 @@ var PERSONA_INPUT = {
 var PERSONA_RESULT = {
   bible: s.object({ bible: BibleSchema }),
   portraits: s.object({ media: s.array(MediaIdSchema, 6, 6), spend: SpendSchema }),
+  sheet: s.object({ sheet: MediaIdSchema, spend: SpendSchema }),
+  stills: s.object({ media: s.array(MediaIdSchema, 1, 30), spend: SpendSchema }),
+  profiles: s.object({ media: s.array(MediaIdSchema, 2, 2), spend: SpendSchema }),
   soul_id: s.object({
     ref: s.string(1, 200),
     type: s.enum(SOUL_TYPE_VALUES),
-    sheet: MediaIdSchema,
-    tests: s.array(MediaIdSchema, 3, 3),
-    profile: MediaIdSchema,
+    tests: s.array(MediaIdSchema, 1, 3),
     spend: SpendSchema
   }),
   locations: s.object({ media: s.array(s.object({ slug, id: MediaIdSchema }), 1, 4), spend: SpendSchema }),
@@ -386,6 +415,57 @@ var SCRIPT_SHAPE = {
 var VideoScriptSchema = s.object(SCRIPT_SHAPE);
 var SCRIPT_KEYS = Object.keys(SCRIPT_SHAPE);
 
+// src/shared/drive-link.ts
+var MESSAGE = "Paste a Google Drive or Docs file link";
+var DRIVE_ID_RE = /^[A-Za-z0-9_-]{10,200}$/;
+var DRIVE_PATH = /^\/file\/d\/([^/]+)(?:\/.*)?$/;
+var DOCS_PATH = /^\/(document|spreadsheets|presentation)\/d\/([^/]+)(?:\/.*)?$/;
+var refused = { ok: false, message: MESSAGE };
+function refOf(url) {
+  let kind;
+  let id;
+  if (url.hostname === "drive.google.com") {
+    const m = DRIVE_PATH.exec(url.pathname);
+    kind = "file";
+    id = m ? m[1] : url.pathname === "/open" || url.pathname === "/uc" ? url.searchParams.get("id") : null;
+  } else if (url.hostname === "docs.google.com") {
+    const m = DOCS_PATH.exec(url.pathname);
+    kind = m?.[1] ?? "document";
+    id = m?.[2];
+  } else {
+    return null;
+  }
+  return id && DRIVE_ID_RE.test(id) ? { kind, id } : null;
+}
+function parseDriveLink(text3) {
+  const raw = text3.trim();
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return refused;
+  }
+  const authority = /^https:\/\/([^/?#]*)/i.exec(raw)?.[1] ?? "";
+  if (url.protocol !== "https:" || url.username || url.password || url.port || authority.includes(":") || authority.includes("@")) {
+    return refused;
+  }
+  const ref = refOf(url);
+  return ref ? { ok: true, ref } : refused;
+}
+var DriveLinkSchema = make("string", (v, p) => {
+  if (typeof v !== "string") return fail(p, "must be a string");
+  const r = parseDriveLink(v);
+  return r.ok ? ok(r.ref) : fail(p, "must be a Google Drive or Docs file link");
+});
+
+// src/shared/job-io/master.ts
+var MASTER_MAX_BYTES = 64 * 1024 ** 3;
+var MasterSchema = s.object({
+  driveFileId: s.string(10, 200, DRIVE_ID_RE),
+  sizeBytes: s.int(1, MASTER_MAX_BYTES),
+  sha256: s.string(64, 64, /^[0-9a-f]{64}$/)
+});
+
 // src/shared/job-io/video.ts
 var CAPTION_MATCH_MIN = 0.6;
 var format = s.enum(VIDEO_FORMAT_VALUES);
@@ -413,6 +493,7 @@ var VIDEO_INPUT = {
       soulRef: s.string(1, 200),
       soulType: s.optional(s.enum(SOUL_TYPE_VALUES)),
       profile: s.optional(MediaIdSchema),
+      tests: s.optional(s.array(MediaIdSchema, 0, 3)),
       voiceRef: s.optional(s.string(1, 200)),
       portrait: MediaIdSchema,
       sheet: MediaIdSchema,
@@ -441,11 +522,13 @@ var VIDEO_RESULT = {
   beats: s.object({ beats: BeatSheetSchema }),
   generate: s.object({
     take: MediaIdSchema,
-    meta: s.object({ durationS: s.number(0, 36e3), model: s.string(1, 100) }),
+    master: s.optional(MasterSchema),
+    meta: s.object({ durationS: s.number(0, 36e3), model: s.string(1, 100), notes: s.optional(s.string(0, 600)) }),
     spend: SpendSchema
   }),
   finish: s.object({
     clip: MediaIdSchema,
+    master: s.optional(MasterSchema),
     preview: MediaIdSchema,
     thumb: MediaIdSchema,
     qc: s.object({
@@ -610,7 +693,15 @@ var toIso = (v) => isIso(v) ? new Date(v).toISOString() : null;
 // src/shared/machine.ts
 var MAX_FILE_BYTES = 95 * 1024 * 1024;
 var lease = s.string(1, 100);
-var SetupSchema = s.object({ images: s.enum(SETUP_TOOL_VALUES), video: s.enum(SETUP_TOOL_VALUES), storage: s.enum(SETUP_STORAGE_VALUES) });
+var SetupSchema = s.object({
+  images: s.enum(SETUP_TOOL_VALUES),
+  video: s.enum(SETUP_TOOL_VALUES),
+  storage: s.enum(SETUP_STORAGE_VALUES),
+  /** Optional (wi196), so an older plugin's report still parses; never gates a job. */
+  recipes: s.optional(s.object({ images: s.enum(SETUP_TOOL_VALUES), video: s.enum(SETUP_TOOL_VALUES), voice: s.enum(SETUP_TOOL_VALUES) })),
+  /** Optional (seven steps), so an older plugin's report still parses: whether the user makes pictures and video with Higgsfield. */
+  higgsfield: s.optional(s.bool())
+});
 var JobClaimBodySchema = s.object({ version: s.string(1, 40) });
 var HeartbeatBodySchema = s.object({
   version: s.string(1, 40),

@@ -44,8 +44,10 @@ the queue is empty.
    checks the result and sends it. If the answer says the result is not valid, fix `result.json` (or have the subagent
    fix it) and call `complete` again. If the job cannot be done, call `fail` with a plain reason (`retry: true` only
    when trying again may work). Then go back to step 1.
-5. In watch mode an empty queue answers with a number of seconds to wait: run `sleep <that number>` in the shell, then
-   call `next_job` with `watch: true` again. The user presses Esc to stop.
+5. In watch mode an empty queue answers with a wait command. Run it **as a background shell command** (the Bash tool with
+   `run_in_background: true`) and end your turn: it uses no tokens while it waits. When it finishes, the line it printed
+   says what to do. `A job is waiting.` means call `next_job` with `watch: true` again. Any other line (2 hours idle, not
+   linked, revoked, needs an update) means tell the user that line and stop. The user can stop watch mode at any time.
 
 You may call `progress` with a short phase (and `pct` from 0 to 1) while the job runs. It sends nothing at once; it goes
 with the next lease renewal. The plugin renews the job's 15-minute lease by itself every 5 minutes while a job is held.
@@ -62,5 +64,6 @@ a job that is still yours first.
   approved. No yes, no call.
 - If the user says stop, or `next_job` or `complete` answers that Creator OS has taken the job back, stop work on that
   job. When the user says stop, call `stop`: a held job goes back in the queue.
+- **Never wait by polling.** No `sleep` loops, no repeated `next_job` calls and no recurring scheduled check (`CronCreate`, `/loop`, a scheduled wake-up). The wait command is the only way to wait, and after 2 hours idle watch mode ends until the user starts it again.
 - If any tool says the plugin needs updating, or the link is gone, tell the user in one sentence and stop.
 - Use `status` (with `waiting: true`) only when the user asks how many jobs are waiting or whether this computer is linked.

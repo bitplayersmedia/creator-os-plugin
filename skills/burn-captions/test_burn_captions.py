@@ -1,5 +1,8 @@
 """Run: python3 plugin/skills/burn-captions/test_burn_captions.py"""
+import contextlib
+import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -203,6 +206,161 @@ class JsonInputs(unittest.TestCase):
     def test_hook_seconds_and_max_words_reach_the_events(self):
         st = dict(bc.DEFAULT_STYLE, hook_seconds=3.0)
         self.assertIn("0:00:03.00,Hook", bc.hook_event("Hi there", st))
+
+
+class Fonts(unittest.TestCase):
+    """The font lookup never depends on the machine's fonts: CAPTION_FONT_DIRS points at a temp folder."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        env = patch.dict(os.environ, {"CAPTION_FONT_DIRS": str(self.dir)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def install(self, *rel):
+        for r in rel:
+            f = self.dir / r
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("x")
+
+    def run_main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                bc.main(list(argv))
+                code = 0
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
+
+    def style_file(self, **kw):
+        p = self.dir.parent / (self.dir.name + "-style.json")
+        p.write_text(json.dumps(kw))
+        self.addCleanup(lambda: p.unlink(missing_ok=True))
+        return str(p)
+
+    def test_names_match_without_spaces_dashes_underscores_or_case(self):
+        self.install("Montserrat-ExtraBold.ttf", "inter_semibold.otf")
+        self.assertTrue(bc.find_font("Montserrat ExtraBold"))
+        self.assertTrue(bc.find_font("Inter SemiBold"))
+        self.assertFalse(bc.find_font("Montserrat Black"))
+        self.assertFalse(bc.find_font(""))
+        self.assertFalse(bc.find_font(None))
+
+    def test_subfolders_are_searched(self):
+        self.install("google/montserrat/static/Montserrat-ExtraBold.ttf")
+        self.assertTrue(bc.find_font("Montserrat ExtraBold"))
+
+    def test_explicit_dirs_and_env_var_replaces_font_dirs(self):
+        self.install("Impact.ttf")
+        self.assertTrue(bc.find_font("Impact"))
+        self.assertFalse(bc.find_font("Impact", dirs=[str(self.dir / "empty")]))
+        self.assertIn("/usr/local/share/fonts", bc.FONT_DIRS)
+        self.assertIn(str(Path.home() / ".local/share/fonts"), bc.FONT_DIRS)
+
+    def test_env_var_turns_fc_list_off(self):
+        with patch.object(bc, "_fc_names", return_value={"montserratextrabold"}) as fc:
+            self.assertFalse(bc.find_font("Montserrat ExtraBold"))
+            fc.assert_not_called()
+
+    def test_fc_list_names_when_no_env_var(self):
+        listing = "Montserrat,Montserrat ExtraBold|ExtraBold,Bold|Montserrat ExtraBold\nInter|SemiBold|Inter SemiBold\n"
+        run = SimpleNamespace(returncode=0, stdout=listing)
+        with (patch.dict(os.environ, {}, clear=False),
+              patch.object(bc.shutil, "which", return_value="/usr/bin/fc-list"),
+              patch.object(bc.subprocess, "run", return_value=run)):
+            os.environ.pop("CAPTION_FONT_DIRS")
+            self.assertTrue(bc.find_font("Montserrat ExtraBold", dirs=[]))
+            self.assertTrue(bc.find_font("Inter SemiBold", dirs=[]))
+            self.assertTrue(bc.find_font("Montserrat Extra Bold", dirs=[]))
+            self.assertFalse(bc.find_font("Impact", dirs=[]))
+            self.assertFalse(bc.find_font("Inter SemiBold", dirs=[], use_fc=False))
+
+    def test_caption_fonts_list(self):
+        self.assertEqual(list(bc.CAPTION_FONTS), ["Montserrat ExtraBold", "Inter SemiBold", "Arial Black", "Impact"])
+        self.assertEqual(bc.CAPTION_FONTS["Inter SemiBold"]["url"], "https://fonts.google.com/specimen/Inter")
+        self.assertIsNone(bc.CAPTION_FONTS["Impact"]["family"])
+
+    def test_check_fonts_exit_3_and_lines_when_a_preset_font_is_missing(self):
+        self.install("Montserrat-ExtraBold.ttf")
+        code, out, _ = self.run_main("--check-fonts")
+        self.assertEqual(code, 3)
+        self.assertIn("ok       Montserrat ExtraBold\n", out)
+        self.assertIn('MISSING  Inter SemiBold  (Google Fonts family "Inter": https://fonts.google.com/specimen/Inter)', out)
+        self.assertIn("MISSING  Arial Black", out)
+
+    def test_check_fonts_exit_0_when_system_fonts_are_the_only_ones_missing(self):
+        self.install("Montserrat-ExtraBold.ttf", "Inter-SemiBold.ttf")
+        code, out, _ = self.run_main("--check-fonts")
+        self.assertEqual(code, 0)
+        self.assertIn("MISSING  Impact", out)
+
+    def test_check_fonts_includes_and_fails_on_the_style_font(self):
+        self.install("Montserrat-ExtraBold.ttf", "Inter-SemiBold.ttf")
+        code, out, _ = self.run_main("--check-fonts", "--style", self.style_file(font="Bebas Neue"))
+        self.assertEqual(code, 3)
+        self.assertIn("MISSING  Bebas Neue", out)
+        self.install("BebasNeue.ttf")
+        code, out, _ = self.run_main("--check-fonts", "--style", self.style_file(font="Bebas Neue"))
+        self.assertEqual(code, 0)
+        self.assertIn("ok       Bebas Neue", out)
+
+    def test_missing_style_font_is_exit_3_with_one_stderr_line(self):
+        style = bc.load_style(self.style_file(font="Montserrat ExtraBold"))
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit) as ctx:
+                bc.resolve_font(style)
+        self.assertEqual(ctx.exception.code, 3)
+        line = err.getvalue()
+        self.assertEqual(len(line.strip().splitlines()), 1)
+        self.assertIn('font "Montserrat ExtraBold" is not installed', line)
+        self.assertIn('Google Fonts (family "Montserrat": https://fonts.google.com/specimen/Montserrat)', line)
+        self.assertIn("/creator-os:setup video", line)
+        self.assertIn("--allow-fallback uses Impact instead.", line)
+
+    def test_main_exits_3_before_any_video_work(self):
+        video = self.dir.parent / (self.dir.name + "-v.mp4")
+        video.write_text("x")
+        self.addCleanup(video.unlink)
+        script = self.dir.parent / (self.dir.name + "-s.json")
+        script.write_text(json.dumps(SCRIPT_JSON))
+        self.addCleanup(script.unlink)
+        code, _, err = self.run_main("--video", str(video), "--script", str(script), "--out", str(self.dir / "o.mp4"),
+                                     "--style", self.style_file(font="Montserrat ExtraBold"))
+        self.assertEqual(code, 3)
+        self.assertIn("is not installed", err)
+
+    def test_allow_fallback_uses_the_fallback_font_with_a_warning(self):
+        style = bc.load_style(self.style_file(font="Montserrat ExtraBold"))
+        self.install("Impact.ttf")
+        said = []
+        self.assertEqual(bc.resolve_font(style, allow_fallback=True, say=said.append), "Impact")
+        self.assertTrue(said[0].startswith("WARNING"))
+
+    def test_installed_style_font_is_used_without_warning(self):
+        self.install("Montserrat-ExtraBold.ttf")
+        style = bc.load_style(self.style_file(font="Montserrat ExtraBold"))
+        said = []
+        self.assertEqual(bc.resolve_font(style, say=said.append), "Montserrat ExtraBold")
+        self.assertEqual(said, [])
+
+    def test_no_style_keeps_the_default_font_fallback_with_a_warning_and_no_error(self):
+        style = bc.load_style(None)
+        self.assertFalse(style["font_given"])
+        self.install("Impact.ttf")
+        said = []
+        self.assertEqual(bc.resolve_font(style, say=said.append), "Impact")
+        self.assertIn("WARNING", said[0])
+        said.clear()
+        self.assertEqual(bc.resolve_font(style, say=said.append), "Impact")
+        (self.dir / "Impact.ttf").unlink()
+        self.assertEqual(bc.resolve_font(style, say=said.append), "Arial Black")  # nothing found: still no error
+        self.assertIn("WARNING", said[-1])
+
+    def test_a_style_without_a_font_is_not_a_given_font(self):
+        self.assertFalse(bc.load_style(self.style_file(size=60))["font_given"])
 
 
 class FfmpegLookup(unittest.TestCase):

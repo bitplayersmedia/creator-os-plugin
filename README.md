@@ -89,7 +89,8 @@ What it does today:
   routes and tells Creator OS what is ready.
 - `/creator-os:work` does the queued jobs. It takes the oldest waiting job (`next_job`), which becomes a folder with a
   `JOB.md` brief, hands it to a subagent, uploads the files in `outputs/` and sends the result (`complete`), then takes the next. `/creator-os:work watch` keeps
-  looking when the queue is empty, with `sleep` between looks (a minute, then two, five and ten); press Esc to stop.
+  looking when the queue is empty: the session starts a small wait command in the background and uses no tokens until a job
+  is waiting. The command looks after a minute, then two, five and ten, and stops by itself after 2 hours without a job.
 - The MCP server (built on the official MCP SDK) has twelve tools: `pair`, `save_setup`, `check_tools`, `save_recipe`, `status` and `disconnect` for the
   link, and `next_job`, `progress`, `upload`, `complete`, `fail` and `stop` for the work.
 - While a job is held the plugin renews its 15-minute lease every 5 minutes. If your session ends mid-job the job goes
@@ -145,6 +146,7 @@ Find what you see in the left column. Messages in quotes are the exact words the
 | Claude Code closed or crashed in the middle of a job | Nothing is lost. The job goes back in the queue by itself after up to 15 minutes, once its lease runs out. Open Claude Code and run `/creator-os:work` again; it picks up the same job. If the job is still yours it carries on; otherwise it is claimed again as a new try |
 | "Creator OS has taken this job back (cancelled, done elsewhere or its lease ran out). Stop work on it; call next_job for the next one." | You cancelled the job on the website, or it sat too long. Let Claude go on to the next job |
 | The finish job says `ffmpeg`, `python3` or `whisper` is missing | Install the missing program. On macOS with Homebrew, `brew install ffmpeg-full` gives the caption script a libass build. Install Whisper with `pip install openai-whisper`. Then retry the job. |
+| The finish job says a font is not installed (for example Montserrat ExtraBold or Inter SemiBold) | Run `/creator-os:setup video`: it checks the caption fonts and offers to install the missing ones from Google Fonts. Or install the font it names yourself (the family on fonts.google.com), then retry the video |
 | A job waits for a pictures, videos or voices recipe | Run the setup command shown, then run `/creator-os:work` again. The job stayed queued. |
 | You want to see the full-quality files, or to use Google Drive | Look in the job folder named by `next_job`, under `~/creator-os-jobs/` or the location you chose in setup. Only a review copy goes to Creator OS. Google Drive comes later |
 
